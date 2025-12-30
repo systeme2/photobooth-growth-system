@@ -1,0 +1,79 @@
+name: Deploy to Oracle Cloud VPS
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+    
+    - name: Setup SSH
+      run: |
+        mkdir -p ~/.ssh
+        echo "${{ secrets.ORACLE_SSH_KEY }}" > ~/.ssh/id_rsa
+        chmod 600 ~/.ssh/id_rsa
+        ssh-keyscan -H ${{ secrets.ORACLE_HOST }} >> ~/.ssh/known_hosts
+    
+    - name: Deploy to Oracle VPS
+      run: |
+        ssh ${{ secrets.ORACLE_USER }}@${{ secrets.ORACLE_HOST }} << 'EOF'
+          # Navigation vers le projet
+          cd ~/photobooth-growth || exit 1
+          
+          # Backup avant mise à jour
+          if [ -f ".env" ]; then
+            cp .env .env.backup
+          fi
+          
+          # Pull latest code
+          git pull origin main || {
+            echo "Git pull failed, trying clone..."
+            cd ~
+            rm -rf photobooth-growth
+            git clone https://github.com/${{ github.repository }}.git photobooth-growth
+            cd photobooth-growth
+          }
+          
+          # Restore .env if exists
+          if [ -f ".env.backup" ]; then
+            cp .env.backup .env
+          fi
+          
+          # Activate virtual environment
+          source venv/bin/activate || {
+            echo "Creating virtual environment..."
+            python3 -m venv venv
+            source venv/bin/activate
+          }
+          
+          # Install/update dependencies
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          
+          # Install Playwright browsers
+          playwright install chromium
+          
+          # Restart services
+          sudo systemctl restart photobooth-api || echo "API service not configured yet"
+          sudo systemctl restart photobooth-scraper.timer || echo "Scraper timer not configured yet"
+          
+          # Check service status
+          sudo systemctl status photobooth-api --no-pager || true
+          
+          echo "✅ Deployment completed successfully!"
+        EOF
+    
+    - name: Send notification
+      if: always()
+      run: |
+        if [ "${{ job.status }}" == "success" ]; then
+          echo "✅ Deployment successful!"
+        else
+          echo "❌ Deployment failed!"
+        fi
